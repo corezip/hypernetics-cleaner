@@ -358,14 +358,16 @@ pub fn spotlight_dates(paths: &[PathBuf]) -> LastUsed {
     Some(out.split(|b| *b == 0).map(|s| parse_date(&String::from_utf8_lossy(s))).collect())
 }
 
-/// `2026-12-03 02:16:30 +0000` a segundos; la hora no importa aquí.
+/// `2026-12-03 02:16:30 +0000` a segundos.
 fn parse_date(s: &str) -> Option<u64> {
     let mut n = s.trim().get(..10)?.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, d) = (n.next()??, n.next()??, n.next()??);
     let y = if m <= 2 { y - 1 } else { y };
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + doy - 719_468;
-    u64::try_from(days * DAY as i64).ok()
+    let time: Vec<i64> = s.trim().get(11..19)?.split(':').filter_map(|x| x.parse().ok()).collect();
+    let [h, min, sec] = time[..] else { return None };
+    u64::try_from(days * DAY as i64 + h * 3600 + min * 60 + sec).ok()
 }
 
 /// Limpiezas permanentes mediante herramientas externas. Puede tardar varios segundos.
@@ -670,7 +672,7 @@ mod tests {
     #[test]
     fn parses_dates() {
         assert_eq!(parse_date("1970-01-02 00:00:00 +0000"), Some(DAY));
-        assert_eq!(parse_date("2024-03-01 10:00:00 +0000"), Some(1_709_251_200));
+        assert_eq!(parse_date("2024-03-01 10:00:00 +0000"), Some(1_709_287_200));
         assert_eq!(parse_date("(null)"), None);
     }
 }

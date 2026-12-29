@@ -4,51 +4,105 @@ use crate::clean::System;
 use crate::rules::Action;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSBundle, NSFileManager, NSString, NSURL};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::Once;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Ejecuta un comando con límite de tiempo: Docker puede quedarse colgado.
-pub fn run(program: &Path, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
-    let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
+/// Por qué no terminó un comando.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    Spawn(String),
+    Timeout,
+    Cancelled,
+}
+
+pub struct Output {
+    pub ok: bool,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
+/// Grupo del comando cancelable en marcha, para no dejarlo huérfano al salir de la app.
+static ACTIVE: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn kill_active() {
+    let group = ACTIVE.swap(0, Relaxed);
+    if group > 0 {
+        // SAFETY: es el grupo que creó `exec`, y se pone a cero antes de recogerlo.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+}
+
+/// Ejecuta un comando con límite de tiempo y, si se pide, con entrada y cancelación.
+pub fn exec(mut cmd: Command, input: Option<String>, limit: Duration, cancel: Option<&AtomicBool>) -> Result<Output, Stop> {
+    let mut child = cmd
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .env_remove("DOCKER_CONTEXT")
-        .env_remove("DOCKER_HOST")
-        .env_remove("BUILDX_BUILDER")
         .spawn()
-        .map_err(|e| format!("No se pudo ejecutar {name}: {e}"))?;
+        .map_err(|e| Stop::Spawn(e.to_string()))?;
+    if cancel.is_some() {
+        static HOOK: Once = Once::new();
+        // SAFETY: registra una función sin argumentos que vive todo el programa.
+        HOOK.call_once(|| unsafe {
+            libc::atexit(kill_active);
+        });
+        ACTIVE.store(child.id() as i32, Relaxed);
+    }
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        // En otro hilo: el proceso puede no leer su entrada.
+        std::thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
     let out = collect(child.stdout.take().unwrap());
     let err = collect(child.stderr.take().unwrap());
     let start = Instant::now();
     let status = loop {
+        let cancelled = cancel.is_some_and(|c| c.load(Relaxed));
         match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(30)),
+            Ok(Some(s)) => {
+                if cancel.is_some() {
+                    ACTIVE.store(0, Relaxed);
+                }
+                break s;
+            }
+            Ok(None) if !cancelled && start.elapsed() < limit => std::thread::sleep(Duration::from_millis(30)),
             _ => {
                 // SAFETY: el grupo lo creó `process_group(0)` y el hijo aún no se ha recogido.
                 unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+                if cancel.is_some() {
+                    ACTIVE.store(0, Relaxed);
+                }
                 let _ = child.wait();
-                return Err(format!("{name} no respondió a tiempo."));
+                return Err(if cancelled { Stop::Cancelled } else { Stop::Timeout });
             }
         }
     };
-    // Un proceso hijo puede dejar la salida abierta: tampoco se le espera más del límite.
-    let left = || limit.saturating_sub(start.elapsed()).max(Duration::from_millis(200));
-    let Ok(out) = out.recv_timeout(left()) else { return Err(format!("{name} no respondió a tiempo.")) };
+    // Un proceso hijo puede dejar la salida abierta: tampoco se le espera.
+    let left = || limit.saturating_sub(start.elapsed()).clamp(Duration::from_millis(200), Duration::from_secs(5));
+    let out = out.recv_timeout(left()).map_err(|_| Stop::Timeout)?;
     let err = err.recv_timeout(left()).unwrap_or_default();
-    if status.success() {
-        Ok(out)
-    } else {
-        let msg = String::from_utf8_lossy(&err);
-        Err(format!("{name}: {}", msg.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("error desconocido")))
+    Ok(Output { ok: status.success(), out, err })
+}
+
+/// Ejecuta un comando con límite de tiempo: Docker puede quedarse colgado.
+pub fn run(program: &Path, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut cmd = Command::new(program);
+    cmd.args(args).env_remove("DOCKER_CONTEXT").env_remove("DOCKER_HOST").env_remove("BUILDX_BUILDER");
+    match exec(cmd, None, limit, None) {
+        Ok(o) if o.ok => Ok(o.out),
+        Ok(o) => {
+            let msg = String::from_utf8_lossy(&o.err);
+            Err(format!("{name}: {}", msg.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("error desconocido")))
+        }
+        Err(Stop::Spawn(e)) => Err(format!("No se pudo ejecutar {name}: {e}")),
+        Err(_) => Err(format!("{name} no respondió a tiempo.")),
     }
 }
 

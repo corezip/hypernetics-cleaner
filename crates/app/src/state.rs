@@ -1,3 +1,4 @@
+use cleaner_core::advisor::{self, Advice, Candidate, Fail, Pick};
 use cleaner_core::apps::{self, App};
 use cleaner_core::clean::{self, Prepared, Report};
 use cleaner_core::disk::{self, Space};
@@ -8,9 +9,10 @@ use cleaner_core::scan::{Progress, Scan};
 use cleaner_core::system;
 use dioxus::core::{ScopeId, spawn_forever};
 use dioxus::prelude::*;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +21,7 @@ pub enum Screen {
     Explore,
     Clean,
     Apps,
+    Claude,
     Review,
     History,
 }
@@ -54,6 +57,21 @@ pub struct State {
     /// Archivos vistos y bytes comparados mientras se buscan duplicados.
     pub comparing: Signal<Option<(u64, u64)>>,
     compare_cancel: Signal<Option<Arc<Progress>>>,
+    /// Plan de la sesión de Claude; `None` mientras se comprueba.
+    pub session: Signal<Option<Result<String, Fail>>>,
+    /// Lo que se puede consultar a Claude, y los nombres que el usuario quitó.
+    pub candidates: Signal<Option<Vec<Candidate>>>,
+    pub excluded: Signal<HashSet<String>>,
+    /// El usuario eligió qué enviar, y nombres que ya ha podido ver.
+    edited: Signal<bool>,
+    shown: Signal<HashSet<String>>,
+    pub ask_error: Signal<Option<String>>,
+    /// Segundos desde que se preguntó.
+    pub asking: Signal<Option<u64>>,
+    ask_cancel: Signal<Option<Arc<AtomicBool>>>,
+    /// Lo que se envió y lo que respondió.
+    pub advice: Signal<Option<(Vec<Candidate>, Advice)>>,
+    gather_id: Signal<u64>,
     /// Descartan resultados de búsquedas y revisiones ya superadas.
     show_id: Signal<u64>,
     apps_id: Signal<u64>,
@@ -115,6 +133,16 @@ impl State {
             comparing: shared(None),
             compare_cancel: shared(None),
             review_id: shared(0),
+            session: shared(None),
+            candidates: shared(None),
+            excluded: shared(HashSet::new()),
+            edited: shared(false),
+            shown: shared(HashSet::new()),
+            ask_error: shared(None),
+            asking: shared(None),
+            ask_cancel: shared(None),
+            advice: shared(None),
+            gather_id: shared(0),
         }
     }
 
@@ -215,6 +243,7 @@ impl State {
         rules::order(&mut all);
         self.findings.set(all);
         self.searching.set(false);
+        self.outdate();
     }
 
     pub fn selected(&self, target: &Target) -> bool {
@@ -266,6 +295,7 @@ impl State {
                     .flat_map(|a| std::iter::once(a.item().target).chain(a.leftovers.iter().map(|(i, _)| i.target.clone()))).collect();
                 self.selection.write().retain(|i| !matches!(i.target, Target::Path(_, Origin::App | Origin::Leftover { .. })) || valid.contains(&i.target));
                 self.apps.set(Some(found));
+                self.outdate();
             }
         });
     }
@@ -323,6 +353,171 @@ impl State {
         }
         if all {
             self.set(&new, true);
+        }
+    }
+
+    /// La lista de Claude ya no vale: se prepara otra al volver a su pantalla.
+    fn outdate(mut self) {
+        self.gather_id += 1;
+        self.candidates.set(None);
+    }
+
+    pub fn connect(mut self) {
+        self.session.set(None);
+        spawn_forever(async move {
+            let r = blocking(|| advisor::program(&home()).ok_or(Fail::Missing).and_then(|p| advisor::session(&p, None))).await;
+            self.session.set(Some(r.unwrap_or(Err(Fail::Invalid))));
+        });
+    }
+
+    /// Prepara la lista de lo que se puede consultar.
+    pub fn gather(mut self) {
+        let Some(scan) = self.scan.peek().clone() else { return };
+        self.gather_id += 1;
+        let id = *self.gather_id.peek();
+        let (findings, apps) = (self.findings.peek().clone(), self.apps.peek().clone().unwrap_or_default());
+        spawn_forever(async move {
+            let list = blocking(move || policy().map(|p| advisor::candidates(&p, &scan, &findings, &apps))).await.flatten();
+            if *self.gather_id.peek() == id {
+                let list = list.unwrap_or_default();
+                // Si el usuario ya eligió qué compartir, lo nuevo entra sin marcar.
+                let edited = *self.edited.peek();
+                for c in &list {
+                    if self.shown.write().insert(c.name.clone()) && edited {
+                        self.excluded.write().insert(c.name.clone());
+                    }
+                }
+                self.candidates.set(Some(list));
+            }
+        });
+    }
+
+    pub fn include(mut self, name: &str, on: bool) {
+        self.edited.set(true);
+        if on {
+            self.excluded.write().remove(name);
+            return;
+        }
+        // Quitar una carpeta quita también lo que hay dentro.
+        let inside = format!("{name}/");
+        let mut gone: Vec<String> = self.candidates.peek().iter().flatten().map(|c| c.name.clone()).filter(|n| n.starts_with(&inside)).collect();
+        gone.push(name.into());
+        self.excluded.write().extend(gone);
+    }
+
+    pub fn include_all(mut self, on: bool) {
+        self.edited.set(!on);
+        let names = if on { HashSet::new() } else { self.candidates.peek().iter().flatten().map(|c| c.name.clone()).collect() };
+        self.excluded.set(names);
+    }
+
+    fn chosen(&self) -> Vec<Candidate> {
+        let skip = self.excluded.read();
+        self.candidates.read().iter().flatten().filter(|c| !skip.contains(&c.name)).cloned().collect()
+    }
+
+    /// El texto que se enviaría ahora mismo.
+    pub fn message(&self) -> String {
+        advisor::message(*self.space.read(), self.chosen().iter())
+    }
+
+    pub fn ask(mut self) {
+        if self.asking.peek().is_some() {
+            return;
+        }
+        let sent = self.chosen();
+        let text = self.message();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ask_cancel.set(Some(cancel.clone()));
+        self.ask_error.set(None);
+        self.asking.set(Some(0));
+        spawn_forever(async move {
+            let ids: HashSet<u32> = sent.iter().map(|c| c.id).collect();
+            let mut job = tokio::task::spawn_blocking(move || {
+                let program = advisor::program(&home()).ok_or(Fail::Missing)?;
+                advisor::ask(&program, text, &ids, advisor::LIMIT, &cancel)
+            });
+            let start = std::time::Instant::now();
+            let r = loop {
+                tokio::select! {
+                    r = &mut job => break r.unwrap_or(Err(Fail::Invalid)),
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => self.asking.set(Some(start.elapsed().as_secs())),
+                }
+            };
+            self.asking.set(None);
+            self.ask_cancel.set(None);
+            match r {
+                Ok(a) => self.advice.set(Some((sent, a))),
+                Err(f) => {
+                    if matches!(f, Fail::Missing | Fail::NoSession | Fail::NotSubscription | Fail::Outdated) {
+                        self.session.set(Some(Err(f)));
+                    } else if f == Fail::Cancelled {
+                        self.say(f.message());
+                    } else {
+                        self.ask_error.set(Some(f.message()));
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn stop_asking(self) {
+        if let Some(c) = self.ask_cancel.peek().as_ref() {
+            c.store(true, Relaxed);
+        }
+    }
+
+    pub fn new_question(mut self) {
+        self.advice.set(None);
+        self.outdate();
+    }
+
+    /// El consejo según las listas de ahora; `None` si ya no se puede aplicar.
+    pub fn current(&self, pick: &Pick) -> Option<Pick> {
+        match pick {
+            Pick::Items(v) => match &v.first()?.target {
+                Target::Path(p, Origin::App) => {
+                    let apps = self.apps.read();
+                    let app = apps.iter().flatten().find(|a| a.path == *p && a.status == apps::Status::Removable && p.exists())?;
+                    Some(Pick::Items(app.all()))
+                }
+                t => {
+                    let findings = self.findings.read();
+                    let item = findings.iter().flat_map(|f| &f.items).find(|i| i.target == *t)?;
+                    Some(Pick::Items(vec![item.clone()]))
+                }
+            },
+            Pick::Manual(p) | Pick::Show(p) => p.exists().then(|| pick.clone()),
+        }
+    }
+
+    pub fn picked(&self, pick: &Pick) -> bool {
+        match pick {
+            Pick::Items(v) => v.first().is_some_and(|i| self.selected(&i.target)),
+            Pick::Manual(p) => self.path_selected(p),
+            Pick::Show(_) => false,
+        }
+    }
+
+    /// Añade o quita un consejo de la selección, por la misma vía que las demás pantallas.
+    pub fn pick(self, c: &Candidate) {
+        let on = self.picked(&c.pick);
+        match self.current(&c.pick) {
+            Some(Pick::Items(v)) => {
+                // Al quitar una app se quitan también los restos elegidos a mano.
+                let app = v.first().and_then(|i| match &i.target {
+                    Target::Path(p, Origin::App) => Some(p.clone()),
+                    _ => None,
+                });
+                if let Some(p) = app {
+                    let rest: Vec<Item> = self.apps.peek().iter().flatten().filter(|a| a.path == p)
+                        .flat_map(|a| a.leftovers.iter().map(|(i, _)| i.clone())).collect();
+                    self.set(&rest, false);
+                }
+                self.set(&v, !on);
+            }
+            Some(Pick::Manual(p)) => self.toggle_path(p, c.size),
+            _ => self.say("Ya no está disponible."),
         }
     }
 
@@ -403,6 +598,7 @@ impl State {
             // Las copias que apuntaban a otra que ya no se conserva dejan de estar elegidas.
             let valid: Vec<Target> = self.groups.peek().iter().flatten().flat_map(Group::extras).map(|i| i.target).collect();
             self.selection.write().retain(|i| !matches!(i.target, Target::Path(_, Origin::Duplicate { .. })) || valid.contains(&i.target));
+            self.outdate();
             self.load_apps();
             let moved = report.done.iter().filter(|e| e.method == "Papelera").map(|e| e.size).sum();
             let now = space();

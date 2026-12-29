@@ -1,4 +1,5 @@
 mod apps;
+mod claude;
 mod clean;
 mod dups;
 mod explore;
@@ -37,6 +38,7 @@ fn app() -> Element {
                 "explore" => Screen::Explore,
                 "clean" => Screen::Clean,
                 "apps" => Screen::Apps,
+                "claude" => Screen::Claude,
                 "history" => Screen::History,
                 _ => Screen::Home,
             });
@@ -50,7 +52,7 @@ fn app() -> Element {
             header { onmousedown: move |_| { let _ = window().drag_window(); },
                 div { class: "logo", i {} "Cleaner." }
                 nav { onmousedown: move |e| e.stop_propagation(),
-                    for (s, name) in [(Screen::Home, "Inicio"), (Screen::Explore, "Explorar"), (Screen::Clean, "Limpiar"), (Screen::Apps, "Apps")] {
+                    for (s, name) in [(Screen::Home, "Inicio"), (Screen::Explore, "Explorar"), (Screen::Clean, "Limpiar"), (Screen::Apps, "Apps"), (Screen::Claude, "Claude")] {
                         button {
                             class: if s == screen || (s == Screen::Clean && screen == Screen::Review) { "on" },
                             disabled: busy,
@@ -58,7 +60,6 @@ fn app() -> Element {
                             "{name}"
                         }
                     }
-                    button { disabled: true, "Claude" small { "pronto" } }
                 }
             }
             main {
@@ -67,6 +68,7 @@ fn app() -> Element {
                     Screen::Explore => rsx! { explore::Explore {} },
                     Screen::Clean => rsx! { clean::Clean {} },
                     Screen::Apps => rsx! { apps::Apps {} },
+                    Screen::Claude => rsx! { claude::Claude {} },
                     Screen::Review => rsx! { review::Review {} },
                     Screen::History => rsx! { history::History {} },
                 }
