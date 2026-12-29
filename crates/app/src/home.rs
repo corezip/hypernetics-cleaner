@@ -52,6 +52,9 @@ pub fn Home() -> Element {
                         rect { x: "5", y: "11", width: "14", height: "9", rx: "2" } path { d: "M8 11V8a4 4 0 0 1 8 0v3" } }
                 }
             }
+            button { class: "maker", title: "Abrir hypernetics.com.mx", "aria-label": "Abrir la página de Hypernetics", onclick: move |_| system::open_site(),
+                dangerous_inner_html: include_str!("../assets/hypernetics-logo.svg")
+            }
             div { class: "hero",
                 div { class: "dots a" }
                 div {

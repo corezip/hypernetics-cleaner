@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
@@ -13,3 +13,7 @@ debug = "line-tables-only"
 [profile.release]
 strip = true
 lto = "thin"
+
+# Las macros recortadas quedan mal alineadas y macOS 27 no las carga (E0463).
+[profile.release.build-override]
+strip = false

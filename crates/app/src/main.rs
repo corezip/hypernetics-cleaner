@@ -14,8 +14,9 @@ use dioxus::prelude::*;
 use state::{Screen, State};
 
 fn main() {
+    state::migrate();
     let win = WindowBuilder::new()
-        .with_title("Cleaner Mac")
+        .with_title("Hypernetics Cleaner")
         .with_inner_size(LogicalSize::new(1180.0, 760.0))
         .with_min_inner_size(LogicalSize::new(960.0, 640.0))
         .with_titlebar_transparent(true)
@@ -50,7 +51,7 @@ fn app() -> Element {
     rsx! {
         div { class: "shell",
             header { onmousedown: move |_| { let _ = window().drag_window(); },
-                div { class: "logo", i {} "Cleaner." }
+                div { class: "logo", span { class: "hc", dangerous_inner_html: include_str!("../assets/hc.svg") } "Hypernetics Cleaner" }
                 nav { onmousedown: move |e| e.stop_propagation(),
                     for (s, name) in [(Screen::Home, "Inicio"), (Screen::Explore, "Explorar"), (Screen::Clean, "Limpiar"), (Screen::Apps, "Apps"), (Screen::Claude, "Claude")] {
                         button {

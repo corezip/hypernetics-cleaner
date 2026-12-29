@@ -344,7 +344,7 @@ pub fn ask(program: &Path, text: String, sent: &HashSet<u32>, limit: Duration, c
     session(program, Some(cancel))?;
     // Carpeta vacía y propia: Claude Code no encuentra ningún proyecto alrededor.
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!("cleaner-mac-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    let dir = std::env::temp_dir().join(format!("hypernetics-cleaner-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
     fs::create_dir_all(&dir).map_err(|_| Fail::Invalid)?;
     let mut cmd = command(program);
     cmd.current_dir(&dir).args([
@@ -464,7 +464,7 @@ mod tests {
             assert!(args.contains(a), "{a}");
         }
         let dir = args.lines().last().unwrap();
-        assert!(dir.contains("cleaner-mac-") && !Path::new(dir).exists());
+        assert!(dir.contains("hypernetics-cleaner-") && !Path::new(dir).exists());
     }
 
     #[test]

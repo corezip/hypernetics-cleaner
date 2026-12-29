@@ -7,8 +7,11 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
 header { display:flex; align-items:center; padding:34px 48px 14px; flex:none; }
-.logo { display:flex; align-items:center; gap:7px; font-weight:700; font-size:15px; }
-.logo i { width:18px; height:18px; border-radius:50%; background:#fff; }
+.logo { display:flex; align-items:center; gap:11px; font-weight:700; font-size:15px; }
+.hc, .hc svg { display:block; height:24px; width:auto; }
+.maker { position:absolute; right:0; top:236px; padding:6px; background:none; border:0; opacity:.75; cursor:pointer; transition:opacity .2s; }
+.maker:hover { opacity:1; }
+.maker svg { display:block; width:170px; height:auto; }
 nav { margin-left:auto; display:flex; gap:30px; }
 nav button { font-weight:600; padding:4px 0; border-bottom:2px solid transparent; opacity:.8; }
 nav button:hover { opacity:1; }

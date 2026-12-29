@@ -276,7 +276,15 @@ pub fn reveal(path: &Path) {
 }
 
 pub fn open_disk_access() {
-    let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+}
+
+/// Abre la página de Hypernetics en el navegador.
+pub fn open_site() {
+    open("https://hypernetics.com.mx");
+}
+
+fn open(url: &str) {
     if let Ok(mut c) = Command::new("/usr/bin/open").arg(url).spawn() {
         std::thread::spawn(move || c.wait());
     }
@@ -344,7 +352,7 @@ mod tests {
     #[ignore]
     fn real_trash_moves_file() {
         let t = tempfile::tempdir().unwrap();
-        let f = t.path().join("prueba de Cleaner Mac.txt");
+        let f = t.path().join("prueba de Hypernetics Cleaner.txt");
         std::fs::write(&f, "prueba").unwrap();
         Mac.trash(&f).unwrap();
         assert!(!f.exists());

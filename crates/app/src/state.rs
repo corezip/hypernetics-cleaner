@@ -83,7 +83,15 @@ pub fn home() -> PathBuf {
 }
 
 fn data(file: &str) -> PathBuf {
-    home().join("Library/Application Support/Cleaner Mac").join(file)
+    home().join("Library/Application Support/Hypernetics Cleaner").join(file)
+}
+
+/// La app se llamaba «Cleaner Mac»: conserva su historial y su último análisis.
+pub fn migrate() {
+    let (old, new) = (home().join("Library/Application Support/Cleaner Mac"), data(""));
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
 }
 
 pub fn history_file() -> PathBuf {
